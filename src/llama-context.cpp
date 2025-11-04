@@ -1119,9 +1119,16 @@ int llama_context::decode(const llama_batch & batch_inp) {
         }
 
         // plot the computation graph in dot format (for debugging purposes)
-        //if (n_past%100 == 0) {
-        //    ggml_graph_dump_dot(gf, NULL, "llama.dot");
-        //}
+        // enable by compiling with -DLLAMA_DUMP_GRAPH
+        //#ifdef LLAMA_DUMP_GRAPH
+        {
+            static int dump_counter = 0;
+            if (++dump_counter % 100 == 0) {
+                printf("Dumping graph to llama.dot\n");
+                ggml_graph_dump_dot(res->get_gf(), NULL, "llama.dot");
+            }
+        }
+        //#endif
 
         auto * t_logits = res->get_logits();
         auto * t_embd   = cparams.embeddings ? res->get_embd() : nullptr;
