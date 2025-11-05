@@ -76,14 +76,48 @@
 
 static_assert(sizeof(half) == sizeof(ggml_fp16_t), "wrong fp16 size");
 
-[[noreturn]]
+// Global flag to enable error-tolerant mode (continue on CUDA errors instead of aborting)
+static bool g_cuda_error_tolerant = false;
+
+// Initialize error-tolerant mode from environment variable
+static bool ggml_cuda_init_error_tolerant() {
+    const char * env = getenv("GGML_CUDA_ERROR_TOLERANT");
+    if (env == nullptr) {
+        return false;
+    }
+    // Simple case-insensitive comparison
+    std::string env_str = env;
+    std::transform(env_str.begin(), env_str.end(), env_str.begin(), ::tolower);
+    return env_str == "1" || env_str == "true" || env_str == "yes";
+}
+
 void ggml_cuda_error(const char * stmt, const char * func, const char * file, int line, const char * msg) {
+    static bool error_tolerant_initialized = false;
+    if (!error_tolerant_initialized) {
+        g_cuda_error_tolerant = ggml_cuda_init_error_tolerant();
+        error_tolerant_initialized = true;
+    }
+
     int id = -1; // in case cudaGetDevice fails
     (void)cudaGetDevice(&id);
 
+    // Get more detailed error information
+    cudaError_t err = cudaGetLastError();
+    const char * err_str = cudaGetErrorString(err);
+    
     GGML_LOG_ERROR(GGML_CUDA_NAME " error: %s\n", msg);
+    GGML_LOG_ERROR("  CUDA error code: %s\n", err_str);
     GGML_LOG_ERROR("  current device: %d, in function %s at %s:%d\n", id, func, file, line);
     GGML_LOG_ERROR("  %s\n", stmt);
+    
+    if (g_cuda_error_tolerant) {
+        GGML_LOG_WARN("  Continuing execution despite CUDA error (error-tolerant mode enabled)\n");
+        GGML_LOG_WARN("  This may lead to incorrect results. Use with caution!\n");
+        // Clear the error state so subsequent operations can be attempted
+        (void)cudaGetLastError();
+        return;
+    }
+    
     // abort with GGML_ABORT to get a stack trace
     GGML_ABORT(GGML_CUDA_NAME " error");
 }
@@ -2536,8 +2570,23 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
 
     cudaError_t err = cudaGetLastError();
     if (err != cudaSuccess) {
-        GGML_LOG_ERROR("%s: %s failed\n", __func__, ggml_op_desc(dst));
-        CUDA_CHECK(err);
+        static bool error_tolerant_initialized = false;
+        static bool error_tolerant = false;
+        if (!error_tolerant_initialized) {
+            error_tolerant = ggml_cuda_init_error_tolerant();
+            error_tolerant_initialized = true;
+        }
+        
+        GGML_LOG_ERROR("%s: %s failed with error: %s\n", __func__, ggml_op_desc(dst), cudaGetErrorString(err));
+        
+        if (error_tolerant) {
+            GGML_LOG_WARN("  Continuing despite error (error-tolerant mode)\n");
+            // Clear error state
+            (void)cudaGetLastError();
+            return true; // Return true to indicate operation was "handled" (even if failed)
+        } else {
+            CUDA_CHECK(err);
+        }
     }
 
     return true;
